@@ -159,6 +159,13 @@ anterior con todos los selects vacíos. `RfefClient` añade la temporada actual
 diario usa la misma URL, así que también detecta si la RFEF vuelve a cambiar
 el parámetro.
 
+**Nota de fuentes (26/11/2026):** la RFEF puede devolver la página con la
+jornada actual pero sin opciones en el select de jornadas, y su endpoint por
+jornada responde “Error al obtener los datos del servicio web”. `RfefClient`
+ya no aborta en ese caso: si no hay calendario, usa la jornada actual de la
+página inicial para que una instalación limpia no se quede sin el partido. Solo
+lanza error si la página tampoco trae el partido de la fecha pedida.
+
 ## 6. Fallback de fútbol si 365Scores falla 🔜 M
 
 `MatchRepository` reutiliza caché, pero no hay una segunda fuente para los

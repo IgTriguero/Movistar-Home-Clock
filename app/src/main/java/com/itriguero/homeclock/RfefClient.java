@@ -107,10 +107,51 @@ public final class RfefClient {
         }
     }
 
+    /** Capa HTTP inyectable para poder probar el fallback sin red. */
+    interface Transport {
+        String get(String url) throws Exception;
+
+        String post(String url, String body) throws Exception;
+    }
+
+    /** Sin calendario, pero con la página inicial si se llegó a descargar. */
+    static final class CalendarUnavailableException extends RuntimeException {
+        final String page;
+
+        CalendarUnavailableException(String page) {
+            super("RFEF: no se pudo obtener el calendario");
+            this.page = page;
+        }
+    }
+
+    private static final Transport HTTP = new Transport() {
+        @Override
+        public String get(String url) throws Exception {
+            return httpGet(url);
+        }
+
+        @Override
+        public String post(String url, String body) throws Exception {
+            return httpPost(url, body);
+        }
+    };
+
     public static FetchResult fetch(Context context, LocalDate date) throws Exception {
+        return fetch(context.getFilesDir(), date, HTTP);
+    }
+
+    static FetchResult fetch(File dir, LocalDate date, Transport transport) throws Exception {
         synchronized (LOCK) {
-            JSONObject cache = loadCache(context);
-            boolean fromCache = ensureJourneys(context, cache);
+            JSONObject cache = loadCache(dir);
+            CalendarUnavailableException calendarError = null;
+            boolean fromCache = false;
+            try {
+                fromCache = ensureJourneys(dir, cache, transport);
+            } catch (CalendarUnavailableException e) {
+                // Sin calendario no se puede recorrer la temporada, pero la
+                // página inicial aún puede traer la jornada actual.
+                calendarError = e;
+            }
 
             JSONArray journeys = cache.optJSONArray("journeys");
             JSONObject data = cache.optJSONObject("data");
@@ -141,11 +182,11 @@ public final class RfefClient {
                 String key = String.valueOf(journey);
                 JSONObject entry = data.optJSONObject(key);
                 if (entry == null || needsRefresh(entry, date, now)) {
-                    JSONObject fresh = fetchJourney(journey);
+                    JSONObject fresh = fetchJourney(journey, transport);
                     if (fresh != null) {
                         fresh.put("fetched", now);
                         data.put(key, fresh);
-                        saveCache(context, cache);
+                        saveCache(dir, cache);
                         entry = fresh;
                     } else if (entry != null) {
                         // La jornada no se pudo refrescar: se usa la copia local.
@@ -159,13 +200,21 @@ public final class RfefClient {
                 }
             }
 
-            // La web de la RFEF cambió el endpoint AJAX: la página inicial de
-            // resultados sigue trayendo la jornada actual. Si no hay datos de
-            // la jornada pedida, se intenta leer esa página antes de darla por
-            // vacía; así una instalación limpia no se queda sin el partido.
+            // La página inicial de resultados sigue trayendo la jornada
+            // actual aunque el calendario o el endpoint AJAX fallen. Si no
+            // hay datos de la jornada pedida, se intenta leer esa página
+            // antes de darla por vacía; así una instalación limpia no se
+            // queda sin el partido.
             if (result.isEmpty()) {
+                if (calendarError != null && calendarError.page == null) {
+                    // La petición del calendario ni siquiera trajo página:
+                    // no se repite el timeout con la misma fuente caída.
+                    throw calendarError;
+                }
                 try {
-                    String page = httpGet(resultsUrl(LocalDate.now(MADRID)));
+                    String page = calendarError != null
+                            ? calendarError.page
+                            : transport.get(resultsUrl(LocalDate.now(MADRID)));
                     int pageJourney = parseJourneyNumber(page);
                     JSONArray pageItems = parseMatches(page);
                     addMatches(result, pageItems, pageJourney, date, now);
@@ -174,15 +223,18 @@ public final class RfefClient {
                         entry.put("items", pageItems);
                         entry.put("fetched", now);
                         data.put(String.valueOf(pageJourney), entry);
-                        saveCache(context, cache);
+                        saveCache(dir, cache);
                     }
                 } catch (Exception e) {
-                    if (fetchFailed) {
+                    if (calendarError != null) {
+                        calendarError.addSuppressed(e);
+                    } else if (fetchFailed) {
                         throw new RuntimeException("RFEF: respuesta inesperada", e);
                     }
                 }
-                if (result.isEmpty() && fetchFailed) {
-                    throw new RuntimeException("RFEF: respuesta inesperada");
+                if (result.isEmpty()) {
+                    if (calendarError != null) throw calendarError;
+                    if (fetchFailed) throw new RuntimeException("RFEF: respuesta inesperada");
                 }
             }
 
@@ -212,7 +264,8 @@ public final class RfefClient {
     /**
      * @return true si el calendario se sirvió de la caché porque la red falló.
      */
-    private static boolean ensureJourneys(Context context, JSONObject cache) throws Exception {
+    private static boolean ensureJourneys(File dir, JSONObject cache, Transport transport)
+            throws Exception {
         long updated = cache.optLong("journeysUpdated", 0);
         JSONArray existing = cache.optJSONArray("journeys");
         boolean valid = existing != null && existing.length() > 0;
@@ -221,9 +274,11 @@ public final class RfefClient {
             return false;
         }
 
+        String page = null;
         JSONArray parsed = null;
         try {
-            parsed = parseJourneys(httpGet(resultsUrl(LocalDate.now(MADRID))));
+            page = transport.get(resultsUrl(LocalDate.now(MADRID)));
+            parsed = parseJourneys(page);
         } catch (Exception ignored) {
             // Si la RFEF no responde, se usa el calendario que ya tuviéramos.
         }
@@ -231,11 +286,11 @@ public final class RfefClient {
         if (parsed != null && parsed.length() > 0) {
             cache.put("journeys", parsed);
             cache.put("journeysUpdated", System.currentTimeMillis());
-            saveCache(context, cache);
+            saveCache(dir, cache);
             return false;
         }
         if (!valid) {
-            throw new RuntimeException("RFEF: no se pudo obtener el calendario");
+            throw new CalendarUnavailableException(page);
         }
         return true;
     }
@@ -264,12 +319,12 @@ public final class RfefClient {
         return age > IDLE_TTL_MS;
     }
 
-    private static JSONObject fetchJourney(int journey) {
+    private static JSONObject fetchJourney(int journey, Transport transport) {
         try {
             String parameters = "{\"group\":\"" + GROUP_ID + "\",\"journey\":\""
                     + journey + "\",\"type\":\"results\"}";
             String body = "parameters=" + URLEncoder.encode(parameters, "UTF-8");
-            String html = httpPost(AJAX_URL, body);
+            String html = transport.post(AJAX_URL, body);
             if (html.contains("Error al obtener los datos")) return null;
             // El endpoint antiguo puede devolver una página completa sin la
             // jornada. En ese caso no es un resultado vacío válido.
@@ -547,8 +602,8 @@ public final class RfefClient {
         return sb.toString();
     }
 
-    private static JSONObject loadCache(Context context) {
-        File file = new File(context.getFilesDir(), CACHE_FILE);
+    private static JSONObject loadCache(File dir) {
+        File file = new File(dir, CACHE_FILE);
         if (!file.exists()) return new JSONObject();
         try (FileInputStream in = new FileInputStream(file)) {
             byte[] buffer = new byte[(int) file.length()];
@@ -560,10 +615,10 @@ public final class RfefClient {
         }
     }
 
-    private static void saveCache(Context context, JSONObject cache) {
+    private static void saveCache(File dir, JSONObject cache) {
         String json = cache.toString();
-        File file = new File(context.getFilesDir(), CACHE_FILE);
-        File tmp = new File(context.getFilesDir(), CACHE_FILE + ".tmp");
+        File file = new File(dir, CACHE_FILE);
+        File tmp = new File(dir, CACHE_FILE + ".tmp");
 
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(json.getBytes(StandardCharsets.UTF_8));
