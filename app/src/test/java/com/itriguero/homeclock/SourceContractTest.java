@@ -5,6 +5,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -12,6 +13,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -38,7 +40,8 @@ import static org.junit.Assume.assumeTrue;
  * - 365Scores, por el camino real de Scores365Source/MatchesClient.
  * - 365Scores, búsqueda de equipos y lookup por ID con TeamSearchClient.
  * - Open-Meteo geocoding, por CitySearchClient.search.
- * - RFEF, parseJourneys y parseMatches (parsers estáticos, sin Android).
+ * - RFEF, por el camino real de RfefClient.fetch (calendario, endpoint
+ *   por jornada y fallback de la página inicial).
  * - Celta, solo parseMatch (parser estático, sin Android).
  *
  * Fuera del contrato:
@@ -231,37 +234,50 @@ public class SourceContractTest {
     }
 
     @Test
-    public void rfefJourneyCalendarStillMatchesParser() throws Exception {
+    public void rfefFetchStillServesCurrentJourney() throws Exception {
         requireContract();
 
         String html = httpGet(RfefClient.resultsUrl(LocalDate.now(ZoneId.of("Europe/Madrid"))));
         assertNotNull("RFEF devolvió una respuesta nula", html);
         assertFalse("RFEF devolvió una página vacía", html.trim().isEmpty());
 
-        JSONArray journeys = RfefClient.parseJourneys(html);
-        assertNotNull("El HTML de RFEF ya no contiene <select id=\"edit-journey\">; "
-                + "revisa RfefClient.JOURNEY_SELECT", journeys);
-        assertTrue("RFEF no expone ninguna jornada en el HTML", journeys.length() > 0);
-
-        assertTrue("La página inicial de RFEF no muestra ninguna jornada",
-                RfefClient.parseJourneyNumber(html) > 0);
         JSONArray pageMatches = RfefClient.parseMatches(html);
         assertTrue("La página inicial de RFEF no contiene ningún partido de As Celtas",
                 pageMatches.length() > 0);
+        LocalDate date = LocalDate.parse(pageMatches.getJSONObject(0).getString("date"));
 
-        LocalDate min = LocalDate.of(2020, 1, 1);
-        LocalDate max = LocalDate.now().plusYears(2);
-        for (int i = 0; i < journeys.length(); i++) {
-            JSONArray pair = journeys.getJSONArray(i);
-            assertTrue("Jornada con formato inesperado en la posición " + i,
-                    pair.length() >= 2);
+        File dir = new File(System.getProperty("java.io.tmpdir"),
+                "homeclock-rfef-contract-" + System.nanoTime());
+        assertTrue("No se pudo crear el directorio temporal", dir.mkdirs());
+        try {
+            RfefClient.FetchResult result = RfefClient.fetch(dir, date,
+                    new RfefClient.Transport() {
+                        @Override
+                        public String get(String url) throws Exception {
+                            return httpGet(url);
+                        }
 
-            int journey = pair.getInt(0);
-            assertTrue("Número de jornada inválido: " + journey, journey > 0);
+                        @Override
+                        public String post(String url, String body) throws Exception {
+                            return postForm(url, body);
+                        }
+                    });
 
-            LocalDate weekend = LocalDate.parse(pair.getString(1));
-            assertFalse("Fecha de jornada fuera de rango: " + weekend,
-                    weekend.isBefore(min) || weekend.isAfter(max));
+            assertFalse("RFEF sirvió el partido desde caché", result.fromCache);
+            assertFalse("RFEF no devolvió el partido de la jornada actual",
+                    result.matches.isEmpty());
+            Match match = result.matches.get(0);
+            assertEquals("As Celtas", match.trackedName);
+            assertEquals("La fecha del partido no coincide con la de la página",
+                    date, Instant.ofEpochMilli(match.startMillis)
+                            .atZone(ZoneId.of("Europe/Madrid")).toLocalDate());
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            new File(dir, "rfef_cache.json").delete();
+            //noinspection ResultOfMethodCallIgnored
+            new File(dir, "rfef_cache.json.tmp").delete();
+            //noinspection ResultOfMethodCallIgnored
+            dir.delete();
         }
     }
 

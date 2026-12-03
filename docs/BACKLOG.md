@@ -166,6 +166,12 @@ ya no aborta en ese caso: si no hay calendario, usa la jornada actual de la
 página inicial para que una instalación limpia no se quede sin el partido. Solo
 lanza error si la página tampoco trae el partido de la fecha pedida.
 
+**Contrato (03/12/2026):** el test diario de RFEF llama a `RfefClient.fetch`
+con un directorio temporal y la fecha del partido que muestra la página. Ya no
+exige que coincidan a la vez el select de jornadas y el encabezado `Jornada N`;
+falla solo si la app no puede servir ese partido. Cubre los estados parciales
+del 26/11 (sin select) y del 3/12 (sin encabezado).
+
 ## 6. Fallback de fútbol si 365Scores falla 🔜 M
 
 `MatchRepository` reutiliza caché, pero no hay una segunda fuente para los

@@ -130,6 +130,32 @@ public class RfefClientFallbackTest {
         assertEquals("Un POST para la jornada", 1, calls[1]);
     }
 
+    @Test
+    public void servesPageMatchWhenHeadingMissingAndJourneyEndpointFails() throws Exception {
+        String page = fixture()
+                .replaceAll("(?s)<h3.*?</h3>", "")
+                .replace("<option value=\"_none\" selected=\"selected\">– Seleccionar –</option>",
+                        "<option value=\"_none\" selected=\"selected\">– Seleccionar –</option>"
+                                + "<option value=\"10\">10 (22-11-2026)</option>");
+        RfefClient.Transport transport = new RfefClient.Transport() {
+            @Override
+            public String get(String url) {
+                return page;
+            }
+
+            @Override
+            public String post(String url, String body) {
+                return "Error al obtener los datos del servicio web";
+            }
+        };
+
+        RfefClient.FetchResult result = RfefClient.fetch(tmp.getRoot(), MATCH_DAY, transport);
+
+        assertFalse(result.fromCache);
+        assertEquals(1, result.matches.size());
+        assertEquals("As Celtas", result.matches.get(0).awayName);
+    }
+
     private static String fixture() throws Exception {
         try (InputStream input = RfefClientFallbackTest.class
                 .getResourceAsStream("/fixtures/rfef_page_fallback.html")) {
