@@ -241,6 +241,12 @@ public class SourceContractTest {
         assertNotNull("RFEF devolvió una respuesta nula", html);
         assertFalse("RFEF devolvió una página vacía", html.trim().isEmpty());
 
+        // Caída de la RFEF: responde 200 con su página de error del servicio
+        // web. No es un cambio de estructura, así que ese día se salta; el
+        // fallo rojo queda reservado para cuando cambie el HTML.
+        assumeTrue("La RFEF está caída (página de error del servicio web)",
+                !html.contains("Error al obtener los datos del servicio web"));
+
         JSONArray pageMatches = RfefClient.parseMatches(html);
         assertTrue("La página inicial de RFEF no contiene ningún partido de As Celtas",
                 pageMatches.length() > 0);
