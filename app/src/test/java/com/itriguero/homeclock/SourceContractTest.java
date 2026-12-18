@@ -355,7 +355,7 @@ public class SourceContractTest {
     public void scores365TeamSearchFindsRealMadridFootballAndBasketball() throws Exception {
         requireContract();
 
-        List<TrackedTeam> results = searchTeamsWithRetry("Real Madrid");
+        List<TrackedTeam> results = searchTeamsWithRetry("Real Madrid", 131L, 204L);
         assertNotNull("365Scores no devolvió resultados para Real Madrid", results);
         assertFalse("365Scores devolvió una búsqueda vacía para Real Madrid",
                 results.isEmpty());
@@ -364,10 +364,10 @@ public class SourceContractTest {
 
         TrackedTeam football = findTeam(results, 131L);
         TrackedTeam basketball = findTeam(results, 204L);
-        assertNotNull("365Scores ya no devuelve el Real Madrid de fútbol (131)",
-                football);
-        assertNotNull("365Scores ya no devuelve el Real Madrid de baloncesto (204)",
-                basketball);
+        assertNotNull("365Scores ya no devuelve el Real Madrid de fútbol (131). "
+                + "Resultados: " + describeTeams(results), football);
+        assertNotNull("365Scores ya no devuelve el Real Madrid de baloncesto (204). "
+                + "Resultados: " + describeTeams(results), basketball);
         assertEquals("Deporte inesperado para el 131",
                 TrackedTeam.SPORT_FOOTBALL, football.sportId);
         assertEquals("Deporte inesperado para el 204",
@@ -380,9 +380,10 @@ public class SourceContractTest {
     public void scores365TeamSearchFindsRayoVallecano() throws Exception {
         requireContract();
 
-        List<TrackedTeam> results = searchTeamsWithRetry("Rayo Vallecano");
+        List<TrackedTeam> results = searchTeamsWithRetry("Rayo Vallecano", 174L);
         assertNotNull("365Scores no devolvió resultados para Rayo Vallecano", results);
-        assertNotNull("365Scores ya no devuelve el Rayo Vallecano (174)",
+        assertNotNull("365Scores ya no devuelve el Rayo Vallecano (174). "
+                + "Resultados: " + describeTeams(results),
                 findTeam(results, 174L));
     }
 
@@ -416,7 +417,20 @@ public class SourceContractTest {
         assertEquals(TrackedTeam.SPORT_BASKETBALL, team.sportId);
     }
 
-    private static List<TrackedTeam> searchTeamsWithRetry(String query) throws Exception {
+    private static List<TrackedTeam> searchTeamsWithRetry(String query,
+                                                          long... requiredIds)
+            throws Exception {
+        List<TrackedTeam> results = searchTeamsOnce(query);
+        if (!hasAllTeams(results, requiredIds)) {
+            // 365Scores a veces sirve una respuesta parcial: un reintento evita
+            // confundirlo con un cambio de API.
+            Thread.sleep(2_000L);
+            results = searchTeamsOnce(query);
+        }
+        return results;
+    }
+
+    private static List<TrackedTeam> searchTeamsOnce(String query) throws Exception {
         try {
             return TeamSearchClient.search(query);
         } catch (TeamSearchClient.TeamSearchException e) {
@@ -424,6 +438,24 @@ public class SourceContractTest {
             Thread.sleep(2_000L);
             return TeamSearchClient.search(query);
         }
+    }
+
+    private static boolean hasAllTeams(List<TrackedTeam> teams, long... ids) {
+        for (long id : ids) {
+            if (findTeam(teams, id) == null) return false;
+        }
+        return true;
+    }
+
+    private static String describeTeams(List<TrackedTeam> teams) {
+        if (teams == null) return "null";
+        StringBuilder sb = new StringBuilder("[");
+        for (TrackedTeam team : teams) {
+            if (sb.length() > 1) sb.append(", ");
+            sb.append(team.competitorId).append(' ').append(team.name)
+                    .append(" (deporte ").append(team.sportId).append(')');
+        }
+        return sb.append(']').toString();
     }
 
     private static TrackedTeam fetchTeamWithRetry(long id) throws Exception {
@@ -491,6 +523,16 @@ public class SourceContractTest {
     }
 
     private static String httpGet(String url) throws Exception {
+        try {
+            return httpGetOnce(url);
+        } catch (IOException e) {
+            // Caída puntual de la fuente: un reintento evita un rojo falso.
+            Thread.sleep(2_000L);
+            return httpGetOnce(url);
+        }
+    }
+
+    private static String httpGetOnce(String url) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
@@ -506,6 +548,15 @@ public class SourceContractTest {
     }
 
     private static String postForm(String url, String body) throws Exception {
+        try {
+            return postFormOnce(url, body);
+        } catch (IOException e) {
+            Thread.sleep(2_000L);
+            return postFormOnce(url, body);
+        }
+    }
+
+    private static String postFormOnce(String url, String body) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
